@@ -48,3 +48,5 @@ node src/cli.js normalize "  Hello,   World!  "
   permissions.
 - Required checks and branch protection guard `main`.
 - Workflow files are protected through `CODEOWNERS`.
+
+Control-plane validation completed through a protected pull request.
