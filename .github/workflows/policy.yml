@@ -1,0 +1,28 @@
+name: Autonomous Policy
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, labeled, unlabeled, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify autonomous PR evidence
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          if [[ "$PR_BODY" != *"## Verification"* ]]; then
+            echo "PR body must contain a ## Verification section."
+            exit 1
+          fi
+
+          if [[ "$PR_LABELS" == *"autonomous"* && "$PR_LABELS" != *"codex-reviewed"* ]]; then
+            echo "Autonomous PRs require the codex-reviewed label."
+            exit 1
+          fi

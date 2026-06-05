@@ -1,0 +1,118 @@
+name: Codex Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: codex-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  invalidate:
+    if: vars.CODEX_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Remove stale review label
+        uses: actions/github-script@v8
+        with:
+          script: |
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                name: "codex-reviewed",
+              });
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+
+  review:
+    needs: invalidate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      final_message: ${{ steps.codex.outputs.final-message }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch PR refs
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git fetch --no-tags origin \
+            "$BASE_REF" \
+            "+refs/pull/$PR_NUMBER/head"
+
+      - name: Run independent Codex review
+        id: codex
+        uses: openai/codex-action@v1
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          sandbox: read-only
+          effort: high
+          prompt: |
+            Act as an independent principal engineer reviewing PR
+            #${{ github.event.pull_request.number }} in ${{ github.repository }}.
+
+            Review only changes introduced between:
+            ${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}
+
+            Look for correctness bugs, regressions, security issues, missing
+            tests, and violations of AGENTS.md. Do not edit files.
+
+            End with exactly one verdict line:
+            VERDICT: APPROVE
+            or
+            VERDICT: REQUEST_CHANGES
+
+  post-review:
+    needs: review
+    if: needs.review.outputs.final_message != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    env:
+      REVIEW: ${{ needs.review.outputs.final_message }}
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+    steps:
+      - name: Post review and apply verdict
+        uses: actions/github-script@v8
+        env:
+          REVIEW: ${{ env.REVIEW }}
+        with:
+          script: |
+            const review = process.env.REVIEW;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `## Independent Codex review\n\n${review}`,
+            });
+
+            if (review.includes("VERDICT: APPROVE")) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                labels: ["codex-reviewed"],
+              });
+            }
+
+      - name: Request auto-merge for approved autonomous PR
+        if: "${{ contains(env.REVIEW, 'VERDICT: APPROVE') && contains(env.PR_LABELS, 'autonomous') }}"
+        run: gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash
